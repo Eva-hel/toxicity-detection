@@ -1,9 +1,11 @@
 import os
 import json
+import math
 import random
 import argparse
 from pathlib import Path
 from collections import defaultdict, Counter
+from typing import Union
 
 import numpy as np
 import torch
@@ -15,7 +17,6 @@ from transformers import (
     AutoModel,
     get_cosine_schedule_with_warmup,
 )
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import f1_score
 from tqdm import tqdm
 
@@ -24,18 +25,16 @@ from tqdm import tqdm
 # 1. КОНСТАНТЫ И СХЕМА КАТЕГОРИЙ
 # =====================================================================
 
-# Список целевых категорий в порядке возрастания редкости (для разрешения конфликтов и стратификации)
+# Список целевых категорий в порядке возрастания приоритета редкости
+# (используется при разрешении конфликтов и пересечений спанов)
 TARGET_CATEGORIES = [
-    "profanity",           # ~8220
-    "insult",              # ~5803
-    "derogation_mockery",  # ~381
-    "threat_violence",     # ~215
-    "hate_speech",         # ~164
+    "profanity",
+    "insult",
+    "derogation_mockery",
+    "threat_violence",
+    "hate_speech",
 ]
 
-EXCLUDED_CATEGORIES = {"harassment_doxxing"}
-
-# Приоритет редкости: чем выше число, тем приоритетнее категория при ничьей разметчиков
 RARITY_PRIORITY = {cat: idx for idx, cat in enumerate(TARGET_CATEGORIES)}
 
 # BIO-схема меток
@@ -55,145 +54,237 @@ def seed_everything(seed: int = 42):
 
 
 # =====================================================================
-# 2. ПРЕДОБРАБОТКА, ФИЛЬТРАЦИЯ И СКЛЕЙКА ДУБЛИКАТОВ
+# 2. ПРЕДОБРАБОТКА НОВОЙ JSONL-РАЗМЕТКИ
 # =====================================================================
 
-def load_and_preprocess_dataset(jsonl_path: Path):
+def align_and_trim_span(text: str, start: int, end: int, span_text: str):
     """
-    1. Читает JSONL-файл.
-    2. Полностью исключает тексты, в которых хотя бы в одном дубликате есть 'harassment_doxxing'.
-    3. Склеивает сущности для одинаковых 'text', разрешая конфликты категорий и наложения спанов.
+    Проверяет соответствие text[start:end] и поля span.
+    Если индексы съехали, пытается найти ближайшее точное вхождение span_text в text.
+    Также убирает случайные ведущие/хвостовые пробелы внутри спана.
+    Возвращает (new_start, new_end, was_realigned) или None, если спан невалиден.
+    """
+    text_len = len(text)
+    was_realigned = False
+
+    valid_bounds = 0 <= start < end <= text_len
+    matches_span = valid_bounds and (not span_text or text[start:end] == span_text)
+
+    if not matches_span:
+        if not span_text:
+            return None
+
+        occurrences = []
+        search_from = 0
+        while True:
+            pos = text.find(span_text, search_from)
+            if pos == -1:
+                break
+            occurrences.append(pos)
+            search_from = pos + 1
+
+        if not occurrences:
+            return None
+
+        best_start = min(occurrences, key=lambda pos: abs(pos - start))
+        start, end = best_start, best_start + len(span_text)
+        was_realigned = True
+
+    # Убираем случайные пробелы по краям выделенного спана
+    substr = text[start:end]
+    lead_ws = len(substr) - len(substr.lstrip())
+    trail_ws = len(substr) - len(substr.rstrip())
+    start += lead_ws
+    end -= trail_ws
+
+    if start >= end:
+        return None
+
+    return start, end, was_realigned
+
+
+def resolve_entity_overlaps(spans_dict: dict, text: str):
+    """
+    Разрешает конфликты категорий для одинаковых (start, end) и пересечения разных спанов.
+    Возвращает (merged_entities, overlaps_dropped_count).
+    """
+    candidate_spans = []
+    for (start, end), cat_counter in spans_dict.items():
+        best_cat = max(
+            cat_counter.keys(),
+            key=lambda c: (cat_counter[c], RARITY_PRIORITY[c]),
+        )
+        candidate_spans.append({
+            "span": text[start:end],
+            "start": start,
+            "end": end,
+            "category": best_cat,
+            "votes": sum(cat_counter.values()),
+        })
+
+    # При пересечении приоритет: больше голосов -> длиннее спан -> более редкая категория
+    candidate_spans.sort(
+        key=lambda x: (x["votes"], x["end"] - x["start"], RARITY_PRIORITY[x["category"]]),
+        reverse=True,
+    )
+
+    merged_entities = []
+    overlaps_dropped = 0
+
+    for cand in candidate_spans:
+        overlaps = any(
+            max(cand["start"], kept["start"]) < min(cand["end"], kept["end"])
+            for kept in merged_entities
+        )
+        if not overlaps:
+            merged_entities.append({
+                "span": cand["span"],
+                "start": cand["start"],
+                "end": cand["end"],
+                "category": cand["category"],
+            })
+        else:
+            overlaps_dropped += 1
+
+    merged_entities.sort(key=lambda x: x["start"])
+    return merged_entities, overlaps_dropped
+
+
+def load_and_preprocess_split(jsonl_path: Path, split_name: str = "dataset"):
+    """
+    Загружает JSONL нового формата:
+    {
+        "id": ..., "text_hash": ..., "source_ids": [...], "text": "...",
+        "neutral_references": [...], "diff_candidates": [...],
+        "entities": [{"span": ..., "start": ..., "end": ..., "category": ..., "target": ..., "reason": ...}]
+    }
+    Выполняет валидацию спанов, фильтрацию неизвестных категорий, дедупликацию
+    по text_hash и разрешение пересечений спанов для корректной BIO-разметки.
     """
     if not jsonl_path.exists():
-        raise FileNotFoundError(f"Датасет не найден по пути: {jsonl_path.resolve()}")
+        raise FileNotFoundError(f"Файл {split_name} не найден: {jsonl_path.resolve()}")
 
-    raw_records = []
-    blacklisted_texts = set()
+    stats = Counter()
+    unknown_categories = Counter()
+    category_counts = Counter()
+
+    records_meta = {}
+    grouped_spans = defaultdict(lambda: defaultdict(Counter))
 
     with open(jsonl_path, "r", encoding="utf-8") as f:
         for line_num, line in enumerate(f, start=1):
             line = line.strip()
             if not line:
                 continue
-            record = json.loads(line)
-            text = record.get("text", "").strip()
-            if not text:
+
+            stats["raw_lines"] += 1
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"[{split_name}] Ошибка JSON в строке {line_num}: {exc}") from exc
+
+            # Не вызываем .strip() на text, чтобы не сломать символьные смещения start/end
+            text = record.get("text")
+            if not isinstance(text, str) or not text.strip():
+                stats["empty_text"] += 1
                 continue
 
-            entities = record.get("entities", [])
-            # Проверяем наличие исключаемой категории
-            if any(ent.get("category") in EXCLUDED_CATEGORIES for ent in entities):
-                blacklisted_texts.add(text)
-                continue
+            text_hash = record.get("text_hash")
+            dedup_key = text_hash if text_hash else text
 
-            raw_records.append((text, entities))
+            if dedup_key not in records_meta:
+                records_meta[dedup_key] = {
+                    "id": record.get("id", line_num),
+                    "text_hash": text_hash,
+                    "text": text,
+                }
+            else:
+                stats["duplicate_records_merged"] += 1
+                text = records_meta[dedup_key]["text"]
 
-    # Группируем сущности по уникальному полю "text"
-    # grouped_spans[text][(start, end)] -> Counter(category)
-    grouped_spans = defaultdict(lambda: defaultdict(Counter))
-    all_valid_texts = set()
+            entities = record.get("entities") or []
+            for ent in entities:
+                cat = ent.get("category")
+                if cat not in RARITY_PRIORITY:
+                    unknown_categories[str(cat)] += 1
+                    continue
 
-    dropped_samples_count = 0
-    for text, entities in raw_records:
-        if text in blacklisted_texts:
-            dropped_samples_count += 1
-            continue
-        all_valid_texts.add(text)
-        for ent in entities:
-            cat = ent.get("category")
-            if cat not in RARITY_PRIORITY:
-                continue
-            start, end = int(ent["start"]), int(ent["end"])
-            if 0 <= start < end <= len(text):
-                grouped_spans[text][(start, end)][cat] += 1
+                try:
+                    raw_start = int(ent["start"])
+                    raw_end = int(ent["end"])
+                except (KeyError, TypeError, ValueError):
+                    stats["invalid_spans_dropped"] += 1
+                    continue
 
-    cleaned_samples = []
-    for idx, text in enumerate(sorted(all_valid_texts)):
-        spans_dict = grouped_spans[text]
-        candidate_spans = []
+                span_text = ent.get("span") or ""
+                aligned = align_and_trim_span(text, raw_start, raw_end, span_text)
+                if aligned is None:
+                    stats["invalid_spans_dropped"] += 1
+                    continue
 
-        for (start, end), cat_counter in spans_dict.items():
-            # Выбираем категорию: сначала по числу голосов разметчиков, при равенстве — более редкую
-            best_cat = max(
-                cat_counter.keys(),
-                key=lambda c: (cat_counter[c], RARITY_PRIORITY[c])
-            )
-            total_votes = sum(cat_counter.values())
-            candidate_spans.append({
-                "span": text[start:end],
-                "start": start,
-                "end": end,
-                "category": best_cat,
-                "votes": total_votes,
-            })
+                start, end, was_realigned = aligned
+                if was_realigned:
+                    stats["realigned_spans"] += 1
 
-        # Разрешаем частичные пересечения спанов (например, [5, 10] и [5, 12]):
-        # Приоритет отдаем спанам с большим числом голосов, большей длиной и более редкой категорией
-        candidate_spans.sort(
-            key=lambda x: (x["votes"], x["end"] - x["start"], RARITY_PRIORITY[x["category"]]),
-            reverse=True,
+                grouped_spans[dedup_key][(start, end)][cat] += 1
+
+    processed_samples = []
+    for dedup_key, meta in records_meta.items():
+        merged_entities, overlaps_dropped = resolve_entity_overlaps(
+            grouped_spans[dedup_key], meta["text"]
         )
+        stats["overlaps_resolved"] += overlaps_dropped
 
-        merged_entities = []
-        for cand in candidate_spans:
-            overlaps = any(
-                max(cand["start"], kept["start"]) < min(cand["end"], kept["end"])
-                for kept in merged_entities
-            )
-            if not overlaps:
-                merged_entities.append({
-                    "span": cand["span"],
-                    "start": cand["start"],
-                    "end": cand["end"],
-                    "category": cand["category"],
-                })
+        if not merged_entities:
+            stats["clean_samples"] += 1
+        for ent in merged_entities:
+            category_counts[ent["category"]] += 1
 
-        # Сортируем итоговые сущности по порядку появления в тексте
-        merged_entities.sort(key=lambda x: x["start"])
-
-        cleaned_samples.append({
-            "id": idx,
-            "text": text,
+        processed_samples.append({
+            "id": meta["id"],
+            "text_hash": meta["text_hash"],
+            "text": meta["text"],
             "entities": merged_entities,
         })
 
-    print(f"[Data] Всего прочитано записей (без harassment_doxxing): {len(raw_records)}")
-    print(f"[Data] Удалено текстов из-за harassment_doxxing: {len(blacklisted_texts)}")
-    print(f"[Data] Уникальных текстов после склейки дубликатов: {len(cleaned_samples)}")
+    print(f"\n[Data:{split_name}] Файл: {jsonl_path}")
+    print(f"  Прочитано строк: {stats['raw_lines']} -> итоговых семплов: {len(processed_samples)}")
+    print(f"  Семплов без токсичных спанов (O-only): {stats['clean_samples']}")
+    if stats["duplicate_records_merged"]:
+        print(f"  Склеено дубликатов внутри сплита: {stats['duplicate_records_merged']}")
+    if stats["realigned_spans"]:
+        print(f"  Автоматически выровнено смещений спанов: {stats['realigned_spans']}")
+    if stats["invalid_spans_dropped"]:
+        print(f"  Отброшено невалидных спанов: {stats['invalid_spans_dropped']}")
+    if stats["overlaps_resolved"]:
+        print(f"  Разрешено наложений спанов: {stats['overlaps_resolved']}")
+    if unknown_categories:
+        print(f"  Пропущено неизвестных категорий: {dict(unknown_categories)}")
 
-    return cleaned_samples
+    print("  Распределение сущностей по категориям:")
+    for cat in TARGET_CATEGORIES:
+        print(f"    - {cat:20s}: {category_counts.get(cat, 0)}")
+
+    return processed_samples
 
 
-def stratified_split(samples, val_size: float = 0.15, seed: int = 42):
-    """
-    Стратифицированное разбиение по самой редкой категории в семпле.
-    """
-    strat_labels = []
-    for sample in samples:
-        ents = sample["entities"]
-        if not ents:
-            strat_labels.append("clean")
-        else:
-            # Берем самую редкую категорию в тексте для стратификации
-            rarest_cat = max(
-                (e["category"] for e in ents),
-                key=lambda c: RARITY_PRIORITY[c]
-            )
-            strat_labels.append(rarest_cat)
+def check_split_leakage(train_samples: list, val_samples: list):
+    """Проверяет наличие пересечений между train и val по text_hash и тексту."""
+    train_hashes = {s["text_hash"] for s in train_samples if s.get("text_hash")}
+    val_hashes = {s["text_hash"] for s in val_samples if s.get("text_hash")}
+    hash_overlap = train_hashes & val_hashes
 
-    # На случай если какой-то стратификационный класс представлен менее чем 2 примерами
-    label_counts = Counter(strat_labels)
-    safe_strat_labels = [
-        lbl if label_counts[lbl] >= 2 else "clean" for lbl in strat_labels
-    ]
+    train_texts = {s["text"].strip() for s in train_samples}
+    val_texts = {s["text"].strip() for s in val_samples}
+    text_overlap = train_texts & val_texts
 
-    train_samples, val_samples = train_test_split(
-        samples,
-        test_size=val_size,
-        random_state=seed,
-        stratify=safe_strat_labels,
-    )
-    return train_samples, val_samples
+    if hash_overlap or text_overlap:
+        print(
+            f"\n[WARNING] Обнаружена утечка между train и val! "
+            f"Общих text_hash: {len(hash_overlap)}, общих текстов: {len(text_overlap)}"
+        )
+    else:
+        print("\n[Check] Пересечений между train и val не обнаружено.")
 
 
 # =====================================================================
@@ -228,22 +319,28 @@ class ToxicSpanDataset(Dataset):
         attention_mask = encoding["attention_mask"].squeeze(0)
 
         labels = torch.full((self.max_len,), -100, dtype=torch.long)
+        prev_ent_idx = None
 
         for i, (tok_start, tok_end) in enumerate(offsets):
             # Пропускаем спецтокены ([CLS], [SEP], [PAD])
             if tok_start == 0 and tok_end == 0:
+                prev_ent_idx = None
                 continue
 
             labels[i] = LABEL2ID["O"]
-            for ent in entities:
+            matched_ent_idx = None
+
+            for ent_idx, ent in enumerate(entities):
                 e_start, e_end, cat = ent["start"], ent["end"], ent["category"]
                 if max(tok_start, e_start) < min(tok_end, e_end):
-                    prev_tag = ID2LABEL[labels[i - 1].item()] if (i > 0 and labels[i - 1].item() != -100) else "O"
-                    if tok_start <= e_start or prev_tag == "O" or not prev_tag.endswith(cat):
+                    if ent_idx != prev_ent_idx:
                         labels[i] = LABEL2ID[f"B-{cat}"]
                     else:
                         labels[i] = LABEL2ID[f"I-{cat}"]
+                    matched_ent_idx = ent_idx
                     break
+
+            prev_ent_idx = matched_ent_idx
 
         return {
             "input_ids": input_ids,
@@ -252,7 +349,11 @@ class ToxicSpanDataset(Dataset):
         }
 
 
-def compute_damped_class_weights(dataset: ToxicSpanDataset, power: float = 0.35, device: str = "cuda"):
+def compute_damped_class_weights(
+    dataset: ToxicSpanDataset,
+    power: float = 0.35,
+    device: Union[torch.device, str] = "cuda",
+):
     """
     Считает сглаженные веса классов по частоте токенов в тренировочном датасете.
     Решает проблему дисбаланса (hate_speech vs profanity vs O).
@@ -329,8 +430,65 @@ class RuBertToxicDetector(nn.Module):
 
 
 # =====================================================================
-# 5. МЕТРИКИ (TOKEN-LEVEL F1) И ВАЛИДАЦИЯ
+# 5. МЕТРИКИ (TOKEN-LEVEL F1), EARLY STOPPING И ВАЛИДАЦИЯ
 # =====================================================================
+
+class EarlyStopping:
+    """
+    Отслеживает валидационную метрику (по умолчанию val_loss) и сигнализирует
+    о необходимости остановить обучение, если значимых улучшений (> threshold)
+    не было в течение `patience` эпох подряд.
+    """
+
+    def __init__(
+        self,
+        patience: int = 3,
+        threshold: float = 1e-4,
+        mode: str = "min",
+        verbose: bool = True,
+    ):
+        if mode not in {"min", "max"}:
+            raise ValueError(f"Неподдерживаемый режим mode='{mode}'. Используйте 'min' или 'max'.")
+        if patience < 1:
+            raise ValueError("Параметр `patience` должен быть >= 1.")
+
+        self.patience = patience
+        self.threshold = threshold
+        self.mode = mode
+        self.verbose = verbose
+
+        self.best_score = None
+        self.counter = 0
+        self.early_stop = False
+
+    def _is_improvement(self, current: float) -> bool:
+        if not math.isfinite(current):
+            return False
+        if self.best_score is None:
+            return True
+        if self.mode == "min":
+            return current < (self.best_score - self.threshold)
+        return current > (self.best_score + self.threshold)
+
+    def step(self, metric_value: float) -> bool:
+        if self._is_improvement(metric_value):
+            self.best_score = metric_value
+            self.counter = 0
+        else:
+            self.counter += 1
+            if self.verbose:
+                best_str = f"{self.best_score:.4f}" if self.best_score is not None else "None"
+                print(
+                    f"[EarlyStopping] Нет значимого улучшения ({self.mode}, threshold={self.threshold}): "
+                    f"{self.counter}/{self.patience} (лучший результат: {best_str})"
+                )
+            if self.counter >= self.patience:
+                self.early_stop = True
+                if self.verbose:
+                    print("[EarlyStopping] Лимит ожидания исчерпан. Останавливаем обучение.")
+
+        return self.early_stop
+
 
 def evaluate_model(model, val_loader, class_weights, device):
     model.eval()
@@ -416,10 +574,16 @@ def build_optimizer(model, lr_encoder: float = 2.5e-5, lr_head: float = 2e-4, we
 def main():
     parser = argparse.ArgumentParser(description="Обучение RuBERT для детекции токсичных спанов")
     parser.add_argument(
-        "--data_path",
+        "--train_path",
         type=str,
-        default="data/ru_paradetox_toxic_spans.jsonl",
-        help="Путь к исходному JSONL датасету",
+        default="data\\ru_paradetox_toxic_spans_new_sys_prompt.jsonl",
+        help="Путь к тренировочному JSONL файлу",
+    )
+    parser.add_argument(
+        "--val_path",
+        type=str,
+        default="data\\ru_paradetox_toxic_spans_new_sys_prompt_val.jsonl",
+        help="Путь к валидационному JSONL файлу",
     )
     parser.add_argument(
         "--output_dir",
@@ -430,12 +594,33 @@ def main():
     parser.add_argument("--model_name", type=str, default="DeepPavlov/rubert-base-cased")
     parser.add_argument("--max_len", type=int, default=256)
     parser.add_argument("--batch_size", type=int, default=32)
-    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--lr_encoder", type=float, default=2.5e-5)
     parser.add_argument("--lr_head", type=float, default=2e-4)
-    parser.add_argument("--val_size", type=float, default=0.15)
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=3,
+        help="Число эпох без улучшения до ранней остановки (0 — отключить EarlyStopping)",
+    )
+    parser.add_argument(
+        "--es_threshold",
+        type=float,
+        default=1e-4,
+        help="Минимальное изменение метрики, которое считается улучшением",
+    )
+    parser.add_argument(
+        "--es_monitor",
+        type=str,
+        choices=["val_loss", "token_macro_f1"],
+        default="val_loss",
+        help="Метрика валидации для EarlyStopping",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
+
+    if args.patience < 0:
+        raise ValueError("Параметр --patience не может быть отрицательным.")
 
     seed_everything(args.seed)
 
@@ -444,25 +629,24 @@ def main():
     if device.type == "cuda":
         print(f"[Device] GPU: {torch.cuda.get_device_name(0)}")
 
-    data_path = Path(args.data_path)
+    train_path = Path(args.train_path)
+    val_path = Path(args.val_path)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Загрузка, фильтрация harassment_doxxing и склейка дубликатов
-    samples = load_and_preprocess_dataset(data_path)
+    # 1. Загрузка и предобработка train и val сплитов
+    train_samples = load_and_preprocess_split(train_path, split_name="train")
+    val_samples = load_and_preprocess_split(val_path, split_name="val")
+    check_split_leakage(train_samples, val_samples)
 
-    # Сохраняем очищенный датасет для прозрачности и воспроизводимости
-    cleaned_data_path = output_dir / "cleaned_deduplicated_dataset.jsonl"
-    with open(cleaned_data_path, "w", encoding="utf-8") as f:
-        for s in samples:
-            f.write(json.dumps(s, ensure_ascii=False) + "\n")
-    print(f"[Data] Очищенный датасет сохранен в: {cleaned_data_path}")
+    # Сохраняем подготовленные сплиты для воспроизводимости
+    for split_name, split_data in [("train", train_samples), ("val", val_samples)]:
+        out_path = output_dir / f"processed_{split_name}.jsonl"
+        with open(out_path, "w", encoding="utf-8") as f:
+            for s in split_data:
+                f.write(json.dumps(s, ensure_ascii=False) + "\n")
 
-    # 2. Стратифицированное разбиение на train / val
-    train_samples, val_samples = stratified_split(samples, val_size=args.val_size, seed=args.seed)
-    print(f"[Split] Train: {len(train_samples)} семплов | Val: {len(val_samples)} семплов")
-
-    # 3. Токенизатор и датасеты
+    # 2. Токенизатор и датасеты
     tokenizer = AutoTokenizer.from_pretrained(args.model_name, use_fast=True)
     train_dataset = ToxicSpanDataset(train_samples, tokenizer, max_len=args.max_len)
     val_dataset = ToxicSpanDataset(val_samples, tokenizer, max_len=args.max_len)
@@ -482,10 +666,10 @@ def main():
         pin_memory=(device.type == "cuda"),
     )
 
-    # 4. Расчет весов классов по тренировочным токенам
+    # 3. Расчет весов классов по тренировочным токенам
     class_weights = compute_damped_class_weights(train_dataset, power=0.35, device=device)
 
-    # 5. Инициализация модели, оптимизатора и расписания LR
+    # 4. Инициализация модели, оптимизатора, расписания LR и EarlyStopping
     model = RuBertToxicDetector(model_name=args.model_name, num_labels=len(LABEL2ID)).to(device)
     optimizer = build_optimizer(model, lr_encoder=args.lr_encoder, lr_head=args.lr_head)
 
@@ -496,7 +680,19 @@ def main():
     )
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda"))
 
-    # 6. Цикл обучения
+    es_mode = "min" if args.es_monitor == "val_loss" else "max"
+    early_stopper = (
+        EarlyStopping(
+            patience=args.patience,
+            threshold=args.es_threshold,
+            mode=es_mode,
+            verbose=True,
+        )
+        if args.patience > 0
+        else None
+    )
+
+    # 5. Цикл обучения
     best_macro_f1 = -1.0
     history = []
 
@@ -525,14 +721,10 @@ def main():
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
 
-            # Фиксируем масштаб до шага
             scale_before = scaler.get_scale()
-
             scaler.step(optimizer)
             scaler.update()
 
-            # Проверяем, состоялся ли реальный шаг оптимизатора
-            # Если масштаб не уменьшился (scale_after >= scale_before), значит инфов не было и шаг выполнен
             if scaler.get_scale() >= scale_before:
                 scheduler.step()
 
@@ -561,7 +753,7 @@ def main():
         for cat, score in val_metrics["per_class_f1"].items():
             print(f"  - {cat:20s}: {score:.4f}")
 
-        # Сохраняем лучшую модель по Token Macro F1 (справедливая метрика при редких классах)
+        # Сохранение лучшего чекпоинта по Token Macro F1
         if val_metrics["token_macro_f1"] > best_macro_f1:
             best_macro_f1 = val_metrics["token_macro_f1"]
             best_ckpt_path = output_dir / "best_model.pt"
@@ -582,7 +774,12 @@ def main():
             tokenizer.save_pretrained(output_dir / "tokenizer")
             print(f"[Checkpoint] Новая лучшая модель сохранена в {best_ckpt_path} (Macro F1: {best_macro_f1:.4f})")
 
-    # Сохраняем историю обучения
+        # Проверка условия ранней остановки
+        if early_stopper is not None and early_stopper.step(val_metrics[args.es_monitor]):
+            print(f"[Train] Обучение остановлено досрочно на эпохе {epoch}.")
+            break
+
+    # Сохраняем историю обучения (в том числе при досрочной остановке)
     with open(output_dir / "training_history.json", "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
