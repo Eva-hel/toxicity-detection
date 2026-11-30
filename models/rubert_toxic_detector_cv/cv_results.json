@@ -1,0 +1,621 @@
+{
+  "config": {
+    "train_path": "data\\ru_paradetox_toxic_spans_new_sys_prompt.jsonl",
+    "val_path": "data\\ru_paradetox_toxic_spans_new_sys_prompt_val.jsonl",
+    "output_dir": "C:\\Users\\vovas\\OneDrive\\Документы\\Coding\\toxicity-detection\\models\\rubert_toxic_detector_cv",
+    "model_name": "DeepPavlov/rubert-base-cased",
+    "n_splits": 5,
+    "max_len": 256,
+    "batch_size": 32,
+    "eval_batch_size": 64,
+    "grad_accum_steps": 1,
+    "epochs": 10,
+    "lr_encoder": 2.5e-05,
+    "lr_head": 0.0002,
+    "aux_loss_weight": 0.3,
+    "patience": 3,
+    "es_threshold": 0.0001,
+    "es_monitor": "val_loss",
+    "amp_dtype": "auto",
+    "gradient_checkpointing": false,
+    "num_workers": 0,
+    "seed": 42
+  },
+  "summary": {
+    "n_splits": 5,
+    "target_metric": "token_macro_f1",
+    "token_macro_f1_mean": 0.496091091218516,
+    "token_macro_f1_std": 0.008259292191757318,
+    "token_micro_f1_mean": 0.5614177215789667,
+    "token_micro_f1_std": 0.010210596665463378,
+    "val_loss_mean": 1.1123631811141967,
+    "val_loss_std": 0.045030439984213175,
+    "per_fold_token_macro_f1": {
+      "fold_1": 0.5123149516911558,
+      "fold_2": 0.49490367024496995,
+      "fold_3": 0.4918525984865645,
+      "fold_4": 0.491002981557657,
+      "fold_5": 0.4903812541122333
+    },
+    "per_class_f1": {
+      "profanity": {
+        "mean": 0.6566305845309787,
+        "std": 0.01333433688805926,
+        "per_fold": [
+          0.6695318495778971,
+          0.6666666666666666,
+          0.6653819683413627,
+          0.6454328609513119,
+          0.6361395771176547
+        ]
+      },
+      "insult": {
+        "mean": 0.6028881741724431,
+        "std": 0.021707781634386365,
+        "per_fold": [
+          0.6432272390821614,
+          0.5987869876860871,
+          0.5999244427653948,
+          0.5775991963837268,
+          0.5949030049448459
+        ]
+      },
+      "derogation_mockery": {
+        "mean": 0.2297259125793023,
+        "std": 0.008471602638905815,
+        "per_fold": [
+          0.24128073184676957,
+          0.2350974930362117,
+          0.2320596458527493,
+          0.21843003412969283,
+          0.22176165803108808
+        ]
+      },
+      "threat_violence": {
+        "mean": 0.4561675062712543,
+        "std": 0.011445103173067437,
+        "per_fold": [
+          0.458968058968059,
+          0.4387434554973822,
+          0.4492164828786999,
+          0.4725433526011561,
+          0.46136618141097424
+        ]
+      },
+      "hate_speech": {
+        "mean": 0.5350432785386021,
+        "std": 0.012048747852902844,
+        "per_fold": [
+          0.5485668789808917,
+          0.5352237483385024,
+          0.5126804525946157,
+          0.5410094637223974,
+          0.5377358490566038
+        ]
+      }
+    },
+    "best_fold": 1,
+    "best_fold_token_macro_f1": 0.5123149516911558,
+    "aux_target_classes": [
+      "O",
+      "group",
+      "other_person",
+      "self",
+      "situation_or_none"
+    ],
+    "aux_loss_weight": 0.3
+  },
+  "folds": [
+    {
+      "fold": 1,
+      "best_epoch": 4,
+      "best_token_macro_f1": 0.5123149516911558,
+      "best_val_metrics": {
+        "val_loss": 1.0691781544685364,
+        "token_macro_f1": 0.5123149516911558,
+        "token_micro_f1": 0.5804007685973099,
+        "per_class_f1": {
+          "profanity": 0.6695318495778971,
+          "insult": 0.6432272390821614,
+          "derogation_mockery": 0.24128073184676957,
+          "threat_violence": 0.458968058968059,
+          "hate_speech": 0.5485668789808917
+        }
+      },
+      "history": [
+        {
+          "epoch": 1,
+          "train_total_loss": 1.8439814270157175,
+          "train_ner_loss": 1.5151340752532803,
+          "train_aux_loss": 1.0961577938389533,
+          "val_loss": 1.0938193416595459,
+          "token_macro_f1": 0.41413189707508347,
+          "token_micro_f1": 0.5062310189548643,
+          "per_class_f1": {
+            "profanity": 0.6139142656359803,
+            "insult": 0.5580168776371308,
+            "derogation_mockery": 0.0778816199376947,
+            "threat_violence": 0.31318062335711605,
+            "hate_speech": 0.5076660988074957
+          }
+        },
+        {
+          "epoch": 2,
+          "train_total_loss": 1.2135531152646566,
+          "train_ner_loss": 0.9934977090235838,
+          "train_aux_loss": 0.7335179902843594,
+          "val_loss": 0.9703242707252503,
+          "token_macro_f1": 0.4972145728035399,
+          "token_micro_f1": 0.5563157016519272,
+          "per_class_f1": {
+            "profanity": 0.6532631243018988,
+            "insult": 0.6288499025341131,
+            "derogation_mockery": 0.21978021978021978,
+            "threat_violence": 0.43585614600107353,
+            "hate_speech": 0.5483234714003945
+          }
+        },
+        {
+          "epoch": 3,
+          "train_total_loss": 0.9561668655921504,
+          "train_ner_loss": 0.7781538026234538,
+          "train_aux_loss": 0.5933768494227498,
+          "val_loss": 1.0417970752716064,
+          "token_macro_f1": 0.47009437446438584,
+          "token_micro_f1": 0.5571198041288743,
+          "per_class_f1": {
+            "profanity": 0.6565428109854604,
+            "insult": 0.6084656084656085,
+            "derogation_mockery": 0.16507936507936508,
+            "threat_violence": 0.3840877914951989,
+            "hate_speech": 0.5362962962962963
+          }
+        },
+        {
+          "epoch": 4,
+          "train_total_loss": 0.7494521224007165,
+          "train_ner_loss": 0.6032066203884243,
+          "train_aux_loss": 0.4874849893997625,
+          "val_loss": 1.0691781544685364,
+          "token_macro_f1": 0.5123149516911558,
+          "token_micro_f1": 0.5804007685973099,
+          "per_class_f1": {
+            "profanity": 0.6695318495778971,
+            "insult": 0.6432272390821614,
+            "derogation_mockery": 0.24128073184676957,
+            "threat_violence": 0.458968058968059,
+            "hate_speech": 0.5485668789808917
+          }
+        },
+        {
+          "epoch": 5,
+          "train_total_loss": 0.5757446184600752,
+          "train_ner_loss": 0.4528265686072025,
+          "train_aux_loss": 0.4097268121297826,
+          "val_loss": 1.1455606508255005,
+          "token_macro_f1": 0.5048240649014228,
+          "token_micro_f1": 0.5713826710934989,
+          "per_class_f1": {
+            "profanity": 0.6649926144756277,
+            "insult": 0.6302274394717535,
+            "derogation_mockery": 0.22441558441558443,
+            "threat_violence": 0.46649076517150395,
+            "hate_speech": 0.5379939209726444
+          }
+        }
+      ]
+    },
+    {
+      "fold": 2,
+      "best_epoch": 5,
+      "best_token_macro_f1": 0.49490367024496995,
+      "best_val_metrics": {
+        "val_loss": 1.166530270576477,
+        "token_macro_f1": 0.49490367024496995,
+        "token_micro_f1": 0.5628941254563558,
+        "per_class_f1": {
+          "profanity": 0.6666666666666666,
+          "insult": 0.5987869876860871,
+          "derogation_mockery": 0.2350974930362117,
+          "threat_violence": 0.4387434554973822,
+          "hate_speech": 0.5352237483385024
+        }
+      },
+      "history": [
+        {
+          "epoch": 1,
+          "train_total_loss": 1.869059584804417,
+          "train_ner_loss": 1.5407059638156104,
+          "train_aux_loss": 1.0945120214186992,
+          "val_loss": 1.1006555294990539,
+          "token_macro_f1": 0.3904588015526542,
+          "token_micro_f1": 0.49857040743388137,
+          "per_class_f1": {
+            "profanity": 0.6210191082802548,
+            "insult": 0.53891308464306,
+            "derogation_mockery": 0.13601665510062458,
+            "threat_violence": 0.21206581352833637,
+            "hate_speech": 0.4442793462109955
+          }
+        },
+        {
+          "epoch": 2,
+          "train_total_loss": 1.2069307900581163,
+          "train_ner_loss": 0.9879301070552511,
+          "train_aux_loss": 0.7300022447232118,
+          "val_loss": 1.004010558128357,
+          "token_macro_f1": 0.44864051018191803,
+          "token_micro_f1": 0.5412107950401167,
+          "per_class_f1": {
+            "profanity": 0.6429765886287625,
+            "insult": 0.5715398092271754,
+            "derogation_mockery": 0.1214109926168991,
+            "threat_violence": 0.38501170960187353,
+            "hate_speech": 0.5222634508348795
+          }
+        },
+        {
+          "epoch": 3,
+          "train_total_loss": 0.9511579855815652,
+          "train_ner_loss": 0.7737538011110935,
+          "train_aux_loss": 0.5913472538141861,
+          "val_loss": 0.970174765586853,
+          "token_macro_f1": 0.46953415711656615,
+          "token_micro_f1": 0.5488979242456666,
+          "per_class_f1": {
+            "profanity": 0.6569570135746606,
+            "insult": 0.5683768834636659,
+            "derogation_mockery": 0.17874736101337085,
+            "threat_violence": 0.41943241943241943,
+            "hate_speech": 0.524157108098714
+          }
+        },
+        {
+          "epoch": 4,
+          "train_total_loss": 0.7387158962869153,
+          "train_ner_loss": 0.592010741995782,
+          "train_aux_loss": 0.48901715459897344,
+          "val_loss": 1.0507023811340332,
+          "token_macro_f1": 0.48368474974728015,
+          "token_micro_f1": 0.5580524344569289,
+          "per_class_f1": {
+            "profanity": 0.6636272973358028,
+            "insult": 0.5908231654923526,
+            "derogation_mockery": 0.21254536029030585,
+            "threat_violence": 0.4099868593955322,
+            "hate_speech": 0.5414410662224073
+          }
+        },
+        {
+          "epoch": 5,
+          "train_total_loss": 0.5586246026238215,
+          "train_ner_loss": 0.4362920538051841,
+          "train_aux_loss": 0.4077751479812504,
+          "val_loss": 1.166530270576477,
+          "token_macro_f1": 0.49490367024496995,
+          "token_micro_f1": 0.5628941254563558,
+          "per_class_f1": {
+            "profanity": 0.6666666666666666,
+            "insult": 0.5987869876860871,
+            "derogation_mockery": 0.2350974930362117,
+            "threat_violence": 0.4387434554973822,
+            "hate_speech": 0.5352237483385024
+          }
+        },
+        {
+          "epoch": 6,
+          "train_total_loss": 0.4366526606771135,
+          "train_ner_loss": 0.3317855642628424,
+          "train_aux_loss": 0.3495569729927889,
+          "val_loss": 1.2743697810173034,
+          "token_macro_f1": 0.4879147618291523,
+          "token_micro_f1": 0.5601791175185671,
+          "per_class_f1": {
+            "profanity": 0.6621212121212121,
+            "insult": 0.5902430615411136,
+            "derogation_mockery": 0.19500594530321047,
+            "threat_violence": 0.4500587544065805,
+            "hate_speech": 0.5421448357736446
+          }
+        }
+      ]
+    },
+    {
+      "fold": 3,
+      "best_epoch": 5,
+      "best_token_macro_f1": 0.4918525984865645,
+      "best_val_metrics": {
+        "val_loss": 1.1660274863243103,
+        "token_macro_f1": 0.4918525984865645,
+        "token_micro_f1": 0.557948501921963,
+        "per_class_f1": {
+          "profanity": 0.6653819683413627,
+          "insult": 0.5999244427653948,
+          "derogation_mockery": 0.2320596458527493,
+          "threat_violence": 0.4492164828786999,
+          "hate_speech": 0.5126804525946157
+        }
+      },
+      "history": [
+        {
+          "epoch": 1,
+          "train_total_loss": 1.8299909639604313,
+          "train_ner_loss": 1.4990829161761963,
+          "train_aux_loss": 1.103026790409973,
+          "val_loss": 1.0965890622138976,
+          "token_macro_f1": 0.3951902901234764,
+          "token_micro_f1": 0.48216148549968707,
+          "per_class_f1": {
+            "profanity": 0.6129536921151439,
+            "insult": 0.5418552036199095,
+            "derogation_mockery": 0.06466876971608833,
+            "threat_violence": 0.30978260869565216,
+            "hate_speech": 0.44669117647058826
+          }
+        },
+        {
+          "epoch": 2,
+          "train_total_loss": 1.2119188321005439,
+          "train_ner_loss": 0.9924191574460453,
+          "train_aux_loss": 0.7316655476683194,
+          "val_loss": 0.9641634726524353,
+          "token_macro_f1": 0.48533608944075,
+          "token_micro_f1": 0.5527252188647275,
+          "per_class_f1": {
+            "profanity": 0.6743743597248646,
+            "insult": 0.6082203760384783,
+            "derogation_mockery": 0.23464163822525597,
+            "threat_violence": 0.40620782726045884,
+            "hate_speech": 0.5032362459546925
+          }
+        },
+        {
+          "epoch": 3,
+          "train_total_loss": 0.9585694212888934,
+          "train_ner_loss": 0.780619667362921,
+          "train_aux_loss": 0.5931658055057231,
+          "val_loss": 0.9829725670814514,
+          "token_macro_f1": 0.4731785320713747,
+          "token_micro_f1": 0.5544554455445545,
+          "per_class_f1": {
+            "profanity": 0.6557734204793029,
+            "insult": 0.5966810966810967,
+            "derogation_mockery": 0.15098861593768723,
+            "threat_violence": 0.450653983353151,
+            "hate_speech": 0.5117955439056356
+          }
+        },
+        {
+          "epoch": 4,
+          "train_total_loss": 0.7377999495599687,
+          "train_ner_loss": 0.5927120093832311,
+          "train_aux_loss": 0.48362644585137515,
+          "val_loss": 1.0418708968162536,
+          "token_macro_f1": 0.4901780029292171,
+          "token_micro_f1": 0.5544379006619065,
+          "per_class_f1": {
+            "profanity": 0.6614612381483547,
+            "insult": 0.6089166992569417,
+            "derogation_mockery": 0.22656960873521384,
+            "threat_violence": 0.43797195253505933,
+            "hate_speech": 0.515970515970516
+          }
+        },
+        {
+          "epoch": 5,
+          "train_total_loss": 0.5735007880889263,
+          "train_ner_loss": 0.4481659729763405,
+          "train_aux_loss": 0.4177827036257872,
+          "val_loss": 1.1660274863243103,
+          "token_macro_f1": 0.4918525984865645,
+          "token_micro_f1": 0.557948501921963,
+          "per_class_f1": {
+            "profanity": 0.6653819683413627,
+            "insult": 0.5999244427653948,
+            "derogation_mockery": 0.2320596458527493,
+            "threat_violence": 0.4492164828786999,
+            "hate_speech": 0.5126804525946157
+          }
+        }
+      ]
+    },
+    {
+      "fold": 4,
+      "best_epoch": 4,
+      "best_token_macro_f1": 0.491002981557657,
+      "best_val_metrics": {
+        "val_loss": 1.066433961391449,
+        "token_macro_f1": 0.491002981557657,
+        "token_micro_f1": 0.5518326254522573,
+        "per_class_f1": {
+          "profanity": 0.6454328609513119,
+          "insult": 0.5775991963837268,
+          "derogation_mockery": 0.21843003412969283,
+          "threat_violence": 0.4725433526011561,
+          "hate_speech": 0.5410094637223974
+        }
+      },
+      "history": [
+        {
+          "epoch": 1,
+          "train_total_loss": 1.84574527531555,
+          "train_ner_loss": 1.511530564003384,
+          "train_aux_loss": 1.1140490048324938,
+          "val_loss": 1.0897542977333068,
+          "token_macro_f1": 0.3920363642750283,
+          "token_micro_f1": 0.49430911605148387,
+          "per_class_f1": {
+            "profanity": 0.5861027190332326,
+            "insult": 0.4987179487179487,
+            "derogation_mockery": 0.05090311986863711,
+            "threat_violence": 0.3614637789395071,
+            "hate_speech": 0.46299425481581613
+          }
+        },
+        {
+          "epoch": 2,
+          "train_total_loss": 1.2140940765744632,
+          "train_ner_loss": 0.9968197164461785,
+          "train_aux_loss": 0.7242478439488362,
+          "val_loss": 0.9601746726036072,
+          "token_macro_f1": 0.4818384744493523,
+          "token_micro_f1": 0.5509421909932929,
+          "per_class_f1": {
+            "profanity": 0.6402918069584737,
+            "insult": 0.57795246116414,
+            "derogation_mockery": 0.16971916971916973,
+            "threat_violence": 0.4794745484400657,
+            "hate_speech": 0.5417543859649123
+          }
+        },
+        {
+          "epoch": 3,
+          "train_total_loss": 0.9479192169671206,
+          "train_ner_loss": 0.7729719222820911,
+          "train_aux_loss": 0.5831576258558588,
+          "val_loss": 1.0018533658981323,
+          "token_macro_f1": 0.48834689324571173,
+          "token_micro_f1": 0.5556523633195383,
+          "per_class_f1": {
+            "profanity": 0.6479560707748627,
+            "insult": 0.5870006770480705,
+            "derogation_mockery": 0.18065268065268064,
+            "threat_violence": 0.47093023255813954,
+            "hate_speech": 0.5551948051948052
+          }
+        },
+        {
+          "epoch": 4,
+          "train_total_loss": 0.7411904451773339,
+          "train_ner_loss": 0.5964595899753964,
+          "train_aux_loss": 0.4824361676715084,
+          "val_loss": 1.066433961391449,
+          "token_macro_f1": 0.491002981557657,
+          "token_micro_f1": 0.5518326254522573,
+          "per_class_f1": {
+            "profanity": 0.6454328609513119,
+            "insult": 0.5775991963837268,
+            "derogation_mockery": 0.21843003412969283,
+            "threat_violence": 0.4725433526011561,
+            "hate_speech": 0.5410094637223974
+          }
+        },
+        {
+          "epoch": 5,
+          "train_total_loss": 0.5670971106929877,
+          "train_ner_loss": 0.4455873772655566,
+          "train_aux_loss": 0.4050324278086731,
+          "val_loss": 1.1739187932014465,
+          "token_macro_f1": 0.4884094381036751,
+          "token_micro_f1": 0.549063550504242,
+          "per_class_f1": {
+            "profanity": 0.643960167412325,
+            "insult": 0.5806215722120658,
+            "derogation_mockery": 0.21750388399792853,
+            "threat_violence": 0.4724318049912943,
+            "hate_speech": 0.5275297619047619
+          }
+        }
+      ]
+    },
+    {
+      "fold": 5,
+      "best_epoch": 4,
+      "best_token_macro_f1": 0.4903812541122333,
+      "best_val_metrics": {
+        "val_loss": 1.093646032810211,
+        "token_macro_f1": 0.4903812541122333,
+        "token_micro_f1": 0.5540125864669475,
+        "per_class_f1": {
+          "profanity": 0.6361395771176547,
+          "insult": 0.5949030049448459,
+          "derogation_mockery": 0.22176165803108808,
+          "threat_violence": 0.46136618141097424,
+          "hate_speech": 0.5377358490566038
+        }
+      },
+      "history": [
+        {
+          "epoch": 1,
+          "train_total_loss": 1.8722564611852783,
+          "train_ner_loss": 1.5317693208296275,
+          "train_aux_loss": 1.1349571129095923,
+          "val_loss": 1.1271883344650269,
+          "token_macro_f1": 0.39306510743303147,
+          "token_micro_f1": 0.49347542409743367,
+          "per_class_f1": {
+            "profanity": 0.5783776560203127,
+            "insult": 0.5280194214040057,
+            "derogation_mockery": 0.03266090297790586,
+            "threat_violence": 0.3451100870455709,
+            "hate_speech": 0.48115746971736206
+          }
+        },
+        {
+          "epoch": 2,
+          "train_total_loss": 1.2016296764624488,
+          "train_ner_loss": 0.9838972564825078,
+          "train_aux_loss": 0.725774704181042,
+          "val_loss": 0.9996066856384277,
+          "token_macro_f1": 0.4566314157467052,
+          "token_micro_f1": 0.5448900388098318,
+          "per_class_f1": {
+            "profanity": 0.6237389463195915,
+            "insult": 0.5779674166020171,
+            "derogation_mockery": 0.1281427412814274,
+            "threat_violence": 0.4305343511450382,
+            "hate_speech": 0.5227736233854521
+          }
+        },
+        {
+          "epoch": 3,
+          "train_total_loss": 0.9419934597519255,
+          "train_ner_loss": 0.769189937520273,
+          "train_aux_loss": 0.576011710560199,
+          "val_loss": 1.0630511021614075,
+          "token_macro_f1": 0.47905067887183705,
+          "token_micro_f1": 0.5632471201912628,
+          "per_class_f1": {
+            "profanity": 0.6520073769328982,
+            "insult": 0.5939716312056738,
+            "derogation_mockery": 0.14414414414414414,
+            "threat_violence": 0.4682017543859649,
+            "hate_speech": 0.536928487690504
+          }
+        },
+        {
+          "epoch": 4,
+          "train_total_loss": 0.7296815940092519,
+          "train_ner_loss": 0.5869667663709405,
+          "train_aux_loss": 0.4757160739493124,
+          "val_loss": 1.093646032810211,
+          "token_macro_f1": 0.4903812541122333,
+          "token_micro_f1": 0.5540125864669475,
+          "per_class_f1": {
+            "profanity": 0.6361395771176547,
+            "insult": 0.5949030049448459,
+            "derogation_mockery": 0.22176165803108808,
+            "threat_violence": 0.46136618141097424,
+            "hate_speech": 0.5377358490566038
+          }
+        },
+        {
+          "epoch": 5,
+          "train_total_loss": 0.5564090405235586,
+          "train_ner_loss": 0.43782648060125173,
+          "train_aux_loss": 0.3952751850190851,
+          "val_loss": 1.2402051424980163,
+          "token_macro_f1": 0.4888166835120372,
+          "token_micro_f1": 0.5494505494505495,
+          "per_class_f1": {
+            "profanity": 0.6465729604405158,
+            "insult": 0.590795576168391,
+            "derogation_mockery": 0.24299952539155198,
+            "threat_violence": 0.44857640906449736,
+            "hate_speech": 0.5151389464952302
+          }
+        }
+      ]
+    }
+  ]
+}

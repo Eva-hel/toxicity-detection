@@ -223,3 +223,6 @@ secrets.py
 # model weights
 *.pt
 *.pth
+
+#dump
+project_dump.txt
