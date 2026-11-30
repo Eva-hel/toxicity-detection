@@ -19,7 +19,7 @@ from transformers import (
     AutoModel,
     get_cosine_schedule_with_warmup,
 )
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.metrics import f1_score
 from tqdm import tqdm
 
@@ -69,7 +69,7 @@ def resolve_project_root() -> Path:
 
 
 # =====================================================================
-# 2. ПРЕДОБРАБОТКА, КОНКАТЕНАЦИЯ ВЫБОРОК И ПОСТРОЕНИЕ СЛОВАРЯ TARGET
+# 2. ПРЕДОБРАБОТКА, КОНКАТЕНАЦИЯ ВЫБОРОК И ГРУППИРОВКА ДЛЯ CV
 # =====================================================================
 
 def align_and_trim_span(text: str, start: int, end: int, span_text: str):
@@ -175,11 +175,43 @@ def resolve_entity_overlaps(
     return merged_entities, overlaps_dropped
 
 
+def resolve_group_id(record: dict, dedup_key: str) -> str:
+    """
+    Определяет идентификатор группы для StratifiedGroupKFold.
+    Связанные пары (исходный токсичный комментарий и его нейтральный аналог)
+    получают одинаковый group_id, поэтому гарантированно попадают в один фолд.
+
+    Приоритет:
+      1. parent_text_hash (у нейтральной аугментации совпадает с text_hash родителя)
+      2. parent_id (если у родителя не было text_hash)
+      3. text_hash (для оригинальных записей)
+      4. id (резервный идентификатор)
+      5. dedup_key
+    """
+    parent_hash = record.get("parent_text_hash")
+    if isinstance(parent_hash, str) and parent_hash.strip():
+        return f"hash:{parent_hash.strip()}"
+
+    parent_id = record.get("parent_id")
+    if parent_id is not None:
+        return f"id:{parent_id}"
+
+    text_hash = record.get("text_hash")
+    if isinstance(text_hash, str) and text_hash.strip():
+        return f"hash:{text_hash.strip()}"
+
+    rec_id = record.get("id")
+    if rec_id is not None:
+        return f"id:{rec_id}"
+
+    return f"text:{dedup_key}"
+
+
 def load_and_concatenate_datasets(jsonl_paths: List[Path]) -> Tuple[List[dict], Dict[str, int]]:
     """
     Читает и конкатенирует train и val JSONL файлы новой разметки в единый датасет для CV.
-    Выполняет валидацию/выравнивание спанов, дедупликацию по text_hash (исключая утечку
-    между фолдами) и собирает словарь значений вспомогательного поля `target`.
+    Выполняет валидацию/выравнивание спанов, дедупликацию по text_hash, назначает group_id
+    для StratifiedGroupKFold и собирает словарь значений вспомогательного поля `target`.
     """
     stats = Counter()
     unknown_categories = Counter()
@@ -216,12 +248,16 @@ def load_and_concatenate_datasets(jsonl_paths: List[Path]) -> Tuple[List[dict], 
                     continue
 
                 text_hash = record.get("text_hash")
-                dedup_key = text_hash if text_hash else text
+                dedup_key = text_hash if (isinstance(text_hash, str) and text_hash.strip()) else text
 
                 if dedup_key not in records_meta:
                     records_meta[dedup_key] = {
                         "id": record.get("id", stats["raw_lines"]),
                         "text_hash": text_hash,
+                        "group_id": resolve_group_id(record, dedup_key),
+                        "is_neutral_augmentation": bool(record.get("is_neutral_augmentation", False)),
+                        "parent_id": record.get("parent_id"),
+                        "parent_text_hash": record.get("parent_text_hash"),
                         "text": text,
                     }
                 else:
@@ -261,6 +297,8 @@ def load_and_concatenate_datasets(jsonl_paths: List[Path]) -> Tuple[List[dict], 
         print(f"[Data] Прочитан файл {path}: {file_lines} записей")
 
     merged_samples = []
+    group_sizes = Counter()
+
     for dedup_key, meta in records_meta.items():
         merged_entities, overlaps_dropped = resolve_entity_overlaps(
             grouped_span_cats[dedup_key],
@@ -271,14 +309,22 @@ def load_and_concatenate_datasets(jsonl_paths: List[Path]) -> Tuple[List[dict], 
 
         if not merged_entities:
             stats["clean_samples"] += 1
+        if meta["is_neutral_augmentation"]:
+            stats["neutral_augmentations"] += 1
+
         for ent in merged_entities:
             category_counts[ent["category"]] += 1
             if ent["target"] is not None:
                 target_counts[ent["target"]] += 1
 
+        group_sizes[meta["group_id"]] += 1
         merged_samples.append({
             "id": meta["id"],
             "text_hash": meta["text_hash"],
+            "group_id": meta["group_id"],
+            "is_neutral_augmentation": meta["is_neutral_augmentation"],
+            "parent_id": meta["parent_id"],
+            "parent_text_hash": meta["parent_text_hash"],
             "text": meta["text"],
             "entities": merged_entities,
         })
@@ -292,8 +338,11 @@ def load_and_concatenate_datasets(jsonl_paths: List[Path]) -> Tuple[List[dict], 
             if t_name != "O":
                 target2id[t_name] = len(target2id)
 
+    paired_groups = sum(1 for sz in group_sizes.values() if sz > 1)
+
     print(f"\n[Data:Merged] Всего прочитано строк: {stats['raw_lines']} -> уникальных семплов: {len(merged_samples)}")
-    print(f"  Семплов без токсичных спанов (O-only): {stats['clean_samples']}")
+    print(f"  Уникальных групп (StratifiedGroupKFold): {len(group_sizes)} (групп с парами >1 семпла: {paired_groups})")
+    print(f"  Семплов без токсичных спанов (O-only): {stats['clean_samples']} (из них аугментаций: {stats['neutral_augmentations']})")
     if stats["duplicate_records_merged"]:
         print(f"  Объединено дубликатов (защита от утечки между фолдами): {stats['duplicate_records_merged']}")
     if stats["realigned_spans"]:
@@ -319,10 +368,15 @@ def load_and_concatenate_datasets(jsonl_paths: List[Path]) -> Tuple[List[dict], 
     return merged_samples, target2id
 
 
-def build_stratification_labels(samples: List[dict], n_splits: int) -> List[str]:
+def build_stratification_labels(
+    samples: List[dict],
+    groups: List[str],
+    n_splits: int,
+) -> List[str]:
     """
     Назначает каждому семплу страту по самой редкой токсичной категории в тексте.
-    Если в какой-то страте меньше примеров, чем число фолдов, переводит её в 'clean'.
+    Если категория встречается менее чем в `n_splits` уникальных группах,
+    переводит её в 'clean' для стабильного разбиения в StratifiedGroupKFold.
     """
     raw_labels = []
     for sample in samples:
@@ -336,8 +390,24 @@ def build_stratification_labels(samples: List[dict], n_splits: int) -> List[str]
             )
             raw_labels.append(rarest_cat)
 
-    counts = Counter(raw_labels)
-    safe_labels = [lbl if counts[lbl] >= n_splits else "clean" for lbl in raw_labels]
+    groups_per_label = defaultdict(set)
+    for lbl, grp in zip(raw_labels, groups):
+        groups_per_label[lbl].add(grp)
+
+    fallback_cats = [
+        lbl for lbl, grp_set in groups_per_label.items()
+        if lbl != "clean" and len(grp_set) < n_splits
+    ]
+    if fallback_cats:
+        print(
+            f"[Split] Предупреждение: категории {fallback_cats} встречаются менее чем в "
+            f"{n_splits} группах — для стратификации объединены с 'clean'."
+        )
+
+    safe_labels = [
+        lbl if len(groups_per_label[lbl]) >= n_splits else "clean"
+        for lbl in raw_labels
+    ]
     return safe_labels
 
 
@@ -479,8 +549,8 @@ def compute_damped_class_weights(
     dataset: ToxicSpanMultiTaskDataset,
     label_key: str,
     label2id: Dict[str, int],
-    power: float = 0.35,
-    o_weight: float = 0.35,
+    power: float = 0.25,
+    o_weight: float = 0.5,
     max_weight: float = 6.0,
     device: Union[torch.device, str] = "cuda",
     verbose: bool = True,
@@ -509,7 +579,7 @@ def compute_damped_class_weights(
 
     if verbose:
         id2label = {v: k for k, v in label2id.items()}
-        print(f"  [Weights:{title}] Веса классов:")
+        print(f"  [Weights:{title}] Веса классов (power={power}, o_weight={o_weight}):")
         for lbl_id, w in enumerate(weights.tolist()):
             print(f"    {id2label[lbl_id]:24s}: weight={w:.3f} (tokens={counts.get(lbl_id, 0)})")
 
@@ -525,7 +595,7 @@ class RuBertToxicDetector(nn.Module):
     RuBERT с взвешенным пулингом последних слоёв, Multi-Sample Dropout и
     опциональной вспомогательной головой `target_classifier` для Multi-Task Learning.
 
-    На инференсе (когда target_labels не переданы) выход модели полностью
+    На инференсе (когда labels=None) выход модели полностью
     совпадает со стандартной версией: {"loss": None, "logits": logits}.
     """
 
@@ -852,8 +922,20 @@ def train_single_fold(
     amp_dtype: Optional[torch.dtype],
     use_grad_scaler: bool,
 ) -> dict:
+    train_groups = {s["group_id"] for s in train_samples}
+    val_groups = {s["group_id"] for s in val_samples}
+    leaked_groups = train_groups & val_groups
+    if leaked_groups:
+        raise RuntimeError(
+            f"[Fold {fold_idx}] Обнаружена утечка групп между train и val: {len(leaked_groups)} групп!"
+        )
+
     print(f"\n{'=' * 70}")
-    print(f"ФОЛД {fold_idx}/{args.n_splits} | Train: {len(train_samples)} | Val: {len(val_samples)}")
+    print(
+        f"ФОЛД {fold_idx}/{args.n_splits} | "
+        f"Train: {len(train_samples)} ({len(train_groups)} групп) | "
+        f"Val: {len(val_samples)} ({len(val_groups)} групп)"
+    )
     print(f"{'=' * 70}")
 
     # Фиксируем seed на каждый фолд для воспроизводимости
@@ -897,7 +979,8 @@ def train_single_fold(
         train_dataset,
         label_key="labels",
         label2id=LABEL2ID,
-        power=0.35,
+        power=args.class_weight_power,
+        o_weight=args.o_weight,
         device=device,
         verbose=(fold_idx == 1),
         title="NER",
@@ -909,7 +992,8 @@ def train_single_fold(
             train_dataset,
             label_key="target_labels",
             label2id=target2id,
-            power=0.35,
+            power=args.class_weight_power,
+            o_weight=args.o_weight,
             device=device,
             verbose=(fold_idx == 1),
             title="Target",
@@ -1089,6 +1173,10 @@ def train_single_fold(
 
     return {
         "fold": fold_idx,
+        "train_size": len(train_samples),
+        "val_size": len(val_samples),
+        "train_groups": len(train_groups),
+        "val_groups": len(val_groups),
         "best_epoch": best_epoch,
         "best_token_macro_f1": float(best_macro_f1),
         "best_val_metrics": best_val_metrics,
@@ -1098,26 +1186,26 @@ def train_single_fold(
 
 
 # =====================================================================
-# 7. ОСНОВНОЙ ПАЙПЛАЙН КРОСС-ВАЛИДАЦИИ
+# 7. ОСНОВНОЙ ПАЙПЛАЙН КРОСС-ВАЛИДАЦИИ (STRATIFIED GROUP K-FOLD)
 # =====================================================================
 
 def main():
     project_root = resolve_project_root()
 
     parser = argparse.ArgumentParser(
-        description="5-Fold CV обучение RuBERT для NER токсичных спанов с вспомогательной головой target"
+        description="5-Fold StratifiedGroupKFold CV обучение RuBERT для NER токсичных спанов с aux-головой target"
     )
     parser.add_argument(
         "--train_path",
         type=str,
-        default=str("data\\ru_paradetox_toxic_spans_new_sys_prompt.jsonl"),
+        default=str(project_root / "data" / "train.jsonl"),
         help="Путь к тренировочному JSONL файлу",
     )
     parser.add_argument(
         "--val_path",
         type=str,
-        default=str("data\\ru_paradetox_toxic_spans_new_sys_prompt_val.jsonl"),
-        help="Путь к валидационному JSONL файлу",
+        default=str(project_root / "data" / "val.jsonl"),
+        help="Путь к валидационному JSONL файлу (можно передать пустую строку, если датасет уже в одном файле)",
     )
     parser.add_argument(
         "--output_dir",
@@ -1149,6 +1237,18 @@ def main():
         type=float,
         default=0.3,
         help="Вес вспомогательного лосса головы `target` (0 — отключить multi-task)",
+    )
+    parser.add_argument(
+        "--o_weight",
+        type=float,
+        default=0.5,
+        help="Базовый вес класса 'O' в CrossEntropyLoss (выше -> меньше ложных срабатываний)",
+    )
+    parser.add_argument(
+        "--class_weight_power",
+        type=float,
+        default=0.25,
+        help="Степень сглаживания весов классов (ниже -> мягче перевес редких классов)",
     )
     parser.add_argument(
         "--patience",
@@ -1214,9 +1314,11 @@ def main():
     folds_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Загрузка и конкатенация train + val в единую выборку
-    train_path = Path(args.train_path)
-    val_path = Path(args.val_path)
-    all_samples, target2id = load_and_concatenate_datasets([train_path, val_path])
+    input_paths = [Path(args.train_path)]
+    if args.val_path and args.val_path.strip():
+        input_paths.append(Path(args.val_path))
+
+    all_samples, target2id = load_and_concatenate_datasets(input_paths)
 
     merged_dataset_path = output_dir / "processed_cv_dataset.jsonl"
     with open(merged_dataset_path, "w", encoding="utf-8") as f:
@@ -1227,12 +1329,22 @@ def main():
     # 2. Инициализация токенизатора (один на все фолды)
     tokenizer = AutoTokenizer.from_pretrained(args.model_name, use_fast=True)
 
-    # 3. Стратифицированное разбиение на K фолдов
-    strat_labels = build_stratification_labels(all_samples, n_splits=args.n_splits)
-    skf = StratifiedKFold(n_splits=args.n_splits, shuffle=True, random_state=args.seed)
+    # 3. Групповое стратифицированное разбиение на K фолдов (без утечки пар toxic/neutral)
+    groups = [s["group_id"] for s in all_samples]
+    unique_groups_count = len(set(groups))
+    if unique_groups_count < args.n_splits:
+        raise ValueError(
+            f"Уникальных групп ({unique_groups_count}) меньше, чем число фолдов ({args.n_splits})."
+        )
+
+    strat_labels = build_stratification_labels(all_samples, groups=groups, n_splits=args.n_splits)
+    sgkf = StratifiedGroupKFold(n_splits=args.n_splits, shuffle=True, random_state=args.seed)
 
     fold_results = []
-    for fold_idx, (train_indices, val_indices) in enumerate(skf.split(all_samples, strat_labels), start=1):
+    for fold_idx, (train_indices, val_indices) in enumerate(
+        sgkf.split(all_samples, strat_labels, groups=groups),
+        start=1,
+    ):
         fold_train_samples = [all_samples[i] for i in train_indices]
         fold_val_samples = [all_samples[i] for i in val_indices]
 
@@ -1278,7 +1390,10 @@ def main():
     final_ckpt_path = output_dir / "best_model.pt"
 
     cv_summary = {
+        "cv_strategy": "StratifiedGroupKFold",
         "n_splits": args.n_splits,
+        "total_samples": len(all_samples),
+        "unique_groups": unique_groups_count,
         "target_metric": "token_macro_f1",
         "token_macro_f1_mean": mean_macro_f1,
         "token_macro_f1_std": std_macro_f1,
@@ -1294,6 +1409,8 @@ def main():
         "best_fold_token_macro_f1": best_fold_result["best_token_macro_f1"],
         "aux_target_classes": list(target2id.keys()),
         "aux_loss_weight": args.aux_loss_weight,
+        "o_weight": args.o_weight,
+        "class_weight_power": args.class_weight_power,
     }
 
     # Переносим веса победившего фолда в итоговый best_model.pt с добавлением cv_summary
@@ -1319,6 +1436,10 @@ def main():
         "folds": [
             {
                 "fold": r["fold"],
+                "train_size": r["train_size"],
+                "val_size": r["val_size"],
+                "train_groups": r["train_groups"],
+                "val_groups": r["val_groups"],
                 "best_epoch": r["best_epoch"],
                 "best_token_macro_f1": r["best_token_macro_f1"],
                 "best_val_metrics": r["best_val_metrics"],
@@ -1333,7 +1454,7 @@ def main():
 
     # 7. Итоговый лог в консоль
     print(f"\n{'=' * 70}")
-    print(f"РЕЗУЛЬТАТЫ {args.n_splits}-FOLD CROSS-VALIDATION")
+    print(f"РЕЗУЛЬТАТЫ {args.n_splits}-FOLD STRATIFIED GROUP CROSS-VALIDATION")
     print(f"{'=' * 70}")
     for r in fold_results:
         marker = " <-- BEST" if r["fold"] == best_fold_num else ""
