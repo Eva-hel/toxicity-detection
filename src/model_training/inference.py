@@ -53,7 +53,7 @@ class RuBertToxicDetector(nn.Module):
 class ToxicSpanPredictor:
     def __init__(self, model_dir: str = "models/rubert_toxic_detector", device: str = None):
         self.model_dir = Path(model_dir)
-        self.ckpt_path = self.model_dir / "best_model.pt"
+        self.ckpt_path = self.model_dir / "final_model.pt"
         self.tokenizer_dir = self.model_dir / "tokenizer"
 
         if not self.ckpt_path.exists():

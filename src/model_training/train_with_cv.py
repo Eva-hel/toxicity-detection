@@ -1387,7 +1387,7 @@ def main():
     best_fold_result = max(fold_results, key=lambda r: r["best_token_macro_f1"])
     best_fold_num = best_fold_result["fold"]
     best_fold_ckpt = Path(best_fold_result["checkpoint_path"])
-    final_ckpt_path = output_dir / "best_model.pt"
+    final_ckpt_path = output_dir / "final_model.pt"
 
     cv_summary = {
         "cv_strategy": "StratifiedGroupKFold",
